@@ -306,4 +306,5 @@ static const Sysnum sysnums_x32[] = {
 	[ 540 ] = PR_process_vm_writev,
 	[ 541 ] = PR_setsockopt,
 	[ 542 ] = PR_getsockopt,
+	[ 452 ] = PR_fchmodat2,
 };
