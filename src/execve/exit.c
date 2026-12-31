@@ -322,6 +322,7 @@ static int transfer_load_script(Tracee *tracee)
 	statement->start.at_phdr  = ELF_FIELD(tracee->load_info->elf_header, phoff)
 				  + tracee->load_info->mappings[0].addr;
 	statement->start.at_execfn = string3_address;
+	statement->start.ptracer = 0;
 
 	cursor += LOAD_STATEMENT_SIZE(*statement, start);
 

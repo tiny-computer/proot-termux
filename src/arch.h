@@ -135,9 +135,12 @@ typedef unsigned char byte_t;
     #define OFFSETOF_STAT_UID_32 24
     #define OFFSETOF_STAT_GID_32 28
 
-    #define LOADER_ADDRESS     0x2000000000
-    #define EXEC_PIC_ADDRESS   0x3000000000
-    #define INTERP_PIC_ADDRESS 0x3f00000000
+    /* These fixed mappings split the tracee address space; keep them
+     * near where the kernel loads PIE executables so [0, 336 GiB)
+     * stays a single free hole on 39-bit Android kernels.  */
+    #define LOADER_ADDRESS     0x5400000000
+    #define EXEC_PIC_ADDRESS   0x5500000000
+    #define INTERP_PIC_ADDRESS 0x5900000000
     #define HAS_POKEDATA_WORKAROUND true
 
     #define HAS_LOADER_32BIT true
