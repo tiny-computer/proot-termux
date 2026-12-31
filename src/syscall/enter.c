@@ -1815,6 +1815,68 @@ static size_t relay_route_dump(const uint8_t *req, size_t req_len,
 }
 
 /**
+ * Relay a single (non-dump) routing lookup (RTM_GETROUTE) from the
+ * host kernel.  Callers like Firefox's NetlinkService check the route
+ * to a well-known address to decide whether the link is up; the real
+ * kernel answers with RTM_NEWROUTE (or NLMSG_ERROR when there is no
+ * route), never with an error==0 ack, which they treat as "no route".
+ * As in relay_route_dump(), an unbound socket is enough to issue the
+ * lookup on Android.  Returns 0 when the host won't cooperate.
+ */
+static size_t relay_route_lookup(const uint8_t *req, size_t req_len,
+				 uint8_t *out, size_t max,
+				 uint32_t seq, uint32_t pid)
+{
+	struct sockaddr_nl sa;
+	struct timeval tv = { .tv_sec = 1, .tv_usec = 0 };
+	uint8_t buf[8192] __attribute__((aligned(8)));
+	struct nlmsghdr *h;
+	ssize_t n;
+	size_t len;
+	size_t off = 0;
+	int fd;
+
+	if (req_len < sizeof(struct nlmsghdr))
+		return 0;
+
+	fd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, NETLINK_ROUTE);
+	if (fd < 0)
+		return 0;
+	(void) setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+	memset(&sa, 0, sizeof(sa));
+	sa.nl_family = AF_NETLINK;
+	if (sendto(fd, req, req_len, 0,
+		   (struct sockaddr *) &sa, sizeof(sa)) < 0) {
+		close(fd);
+		return 0;
+	}
+
+	n = recv(fd, buf, sizeof(buf), 0);
+	close(fd);
+	if (n <= 0)
+		return 0;
+
+	len = (size_t) n;
+	for (h = (struct nlmsghdr *) buf; NLMSG_OK(h, len);
+	     h = NLMSG_NEXT(h, len)) {
+		size_t mlen = h->nlmsg_len;
+		size_t aligned = NLMSG_ALIGN(mlen);
+
+		if (off + aligned > max)
+			break;
+		h->nlmsg_seq = seq;
+		h->nlmsg_pid = pid;
+		memcpy(out + off, h, mlen);
+		if (aligned > mlen)
+			memset(out + off + mlen, 0, aligned - mlen);
+		off += aligned;
+	}
+
+	return off;
+}
+
+/**
  * Parse the netlink request the tracee just sent (whether via sendto
  * with a flat buffer or via sendmsg with an iovec) and build the reply
  * the kernel would have produced into @sock's buffer, so a later
@@ -1917,7 +1979,9 @@ static void answer_fake_netlink_request(NetlinkSocket *sock,
 			if (off == 0)
 				off = nl_build_done(out, off, max, seq, pid);
 		} else {
-			off = nl_build_error(out, off, max, seq, pid, 0);
+			off = relay_route_lookup(req, req_len, out, max, seq, pid);
+			if (off == 0)
+				off = nl_build_error(out, off, max, seq, pid, 0);
 		}
 		break;
 
