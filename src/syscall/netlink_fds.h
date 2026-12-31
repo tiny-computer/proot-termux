@@ -29,6 +29,7 @@
 #include <sys/types.h> /* ssize_t, */
 #include <sys/socket.h> /* socklen_t, */
 #include <sys/un.h>    /* struct sockaddr_un, */
+#include <pthread.h>   /* pthread_t, */
 
 #include "tracee/tracee.h"
 
@@ -94,6 +95,15 @@ typedef struct netlink_socket {
 	 * below, has to become an ack (see handle_netlink_reply_exit).  */
 	bool ack_pending;
 	uint32_t ack_seq;
+
+	/* Worker thread answering requests written with write(2) & co.
+	 * on a fake socket, so that a following raw read(2) gets its
+	 * reply (Rust's mtu crate used by Firefox HTTP/3 does that).
+	 * "wake_pipe" interrupts its poll(2) when the socket goes away.  */
+	pthread_t worker;
+	int wake_pipe[2];
+	bool worker_started;
+	volatile bool worker_stop;
 } NetlinkSocket;
 
 #define MAX_FAKE_NETLINK_REPLY 8192
@@ -113,5 +123,10 @@ extern void close_netlink_peer(NetlinkSocket *socket);
 extern ssize_t read_netlink_peer(NetlinkSocket *socket, void *buffer, size_t size);
 extern bool link_netlink_peer(NetlinkSocket *socket);
 extern int write_netlink_peer(NetlinkSocket *socket, const void *buffer, size_t size);
+
+/* Implemented in syscall/enter.c: answer raw write(2) requests of a
+ * fake netlink socket in the background.  */
+extern void start_netlink_worker(NetlinkSocket *socket);
+extern void stop_netlink_worker(NetlinkSocket *socket);
 
 #endif /* NETLINK_FDS_H */

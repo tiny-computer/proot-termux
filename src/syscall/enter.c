@@ -21,6 +21,8 @@
  */
 
 #include <errno.h>       /* errno(3), E* */
+#include <pthread.h>     /* pthread_mutex_*, */
+#include <poll.h>        /* poll(2), */
 #include <talloc.h>      /* talloc_*, */
 #include <sys/un.h>      /* struct sockaddr_un, */
 #include <linux/net.h>   /* SYS_*, */
@@ -51,6 +53,9 @@
 #include "syscall/netlink_fds.h"
 #include "syscall/pipe_shadow.h"
 #include "syscall/rerun.h"
+
+static void netlink_lock(void);
+static void netlink_unlock(void);
 
 /* ABI-stable rtnetlink constants we synthesise for the loopback reply.
  * Defined locally so we needn't pull in <linux/if.h> / <linux/if_arp.h>,
@@ -1906,16 +1911,11 @@ static void answer_fake_netlink_request(NetlinkSocket *sock,
 	sock->reply_len = 0;
 	sock->reply_off = 0;
 
-	/* Only sockets the tracee actually sent a request on need a buffer,
-	 * and talloc hands back memory aligned well past what struct
-	 * nlmsghdr and the rtnetlink payloads we lay out in it need.  It
-	 * lives as long as the socket, which any tracee sharing it may
-	 * read from.  */
-	if (sock->reply == NULL) {
-		sock->reply = talloc_size(sock, max);
-		if (sock->reply == NULL)
-			return;
-	}
+	/* The reply buffer is preallocated by add_netlink_socket() on
+	 * the main thread: this function is also called from the
+	 * background netlink worker, where talloc is not safe.  */
+	if (sock->reply == NULL)
+		return;
 	out = sock->reply;
 
 	if (req_len < sizeof(hdr))
@@ -2024,8 +2024,10 @@ static void build_fake_netlink_reply(Tracee *tracee, NetlinkSocket *sock,
 			req_len = 0;
 	}
 
+	netlink_lock();
 	answer_fake_netlink_request(sock, req, req_len);
 	(void) deliver_fake_netlink_reply(sock);
+	netlink_unlock();
 }
 
 /**
@@ -2166,6 +2168,8 @@ static void connect_fake_netlink_socket(Tracee *tracee, NetlinkSocket *sock,
 			strerror(-status));
 		close_netlink_peer(sock);
 	}
+	else
+		start_netlink_worker(sock);
 }
 
 /**
@@ -2313,14 +2317,161 @@ static bool deliver_fake_netlink_reply(NetlinkSocket *sock)
  * whether the kernel has to run the syscall on the substitute;
  * otherwise PRoot has to emulate it from the reply pending.
  */
+static pthread_mutex_t netlink_mutex;
+static pthread_once_t netlink_mutex_once = PTHREAD_ONCE_INIT;
+
+static void init_netlink_mutex(void)
+{
+	pthread_mutexattr_t attr;
+
+	pthread_mutexattr_init(&attr);
+	pthread_mutexattr_settype(&attr, PTHREAD_MUTEX_RECURSIVE);
+	pthread_mutex_init(&netlink_mutex, &attr);
+	pthread_mutexattr_destroy(&attr);
+}
+
+/**
+ * Lock protecting the fields of fake NetlinkSocket shared between the
+ * main thread (sendto/sendmsg/recvfrom/recvmsg handlers) and the
+ * background worker below.  Recursive because some handlers call each
+ * other.
+ */
+static void netlink_lock(void)
+{
+	pthread_once(&netlink_mutex_once, init_netlink_mutex);
+	pthread_mutex_lock(&netlink_mutex);
+}
+
+static void netlink_unlock(void)
+{
+	pthread_mutex_unlock(&netlink_mutex);
+}
+
+/**
+ * Worker answering the netlink requests the tracee writes on its fake
+ * socket with write(2) & co.  The kernel puts them in the receive
+ * queue of the PRoot peer socket; this thread turns them into replies
+ * and delivers these into the substitute's receive queue, so a raw
+ * read(2) (as Rust's mtu crate used by Firefox HTTP/3 does) returns
+ * instead of blocking forever.  It runs without talloc: the reply
+ * buffer is preallocated when the socket is recorded, and only raw
+ * syscalls and libc helpers (getifaddrs, malloc internally) are used.
+ * All shared socket state is protected by netlink_lock().
+ */
+static void *netlink_worker_thread(void *arg)
+{
+	NetlinkSocket *sock = arg;
+	struct pollfd fds[2];
+	uint8_t req[256] __attribute__((aligned(8)));
+
+	fds[0].fd = sock->peer;
+	fds[0].events = POLLIN;
+	fds[1].fd = sock->wake_pipe[0];
+	fds[1].events = POLLIN;
+
+	for (;;) {
+		int rc;
+
+		fds[0].revents = 0;
+		fds[1].revents = 0;
+		rc = poll(fds, 2, -1);
+		if (rc < 0) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (fds[1].revents != 0)
+			break;
+		if (fds[0].revents == 0)
+			continue;
+
+		bool stop;
+		netlink_lock();
+		stop = sock->worker_stop;
+		if (!stop) {
+			for (;;) {
+				ssize_t size = read_netlink_peer(sock, req, sizeof(req));
+				if (size < 0)
+					break;
+				if ((size_t) size >= sizeof(struct nlmsghdr)) {
+					answer_fake_netlink_request(sock, req, (size_t) size);
+					(void) deliver_fake_netlink_reply(sock);
+				}
+			}
+		}
+		netlink_unlock();
+
+		if (stop || (fds[0].revents & (POLLHUP | POLLERR)) != 0)
+			break;
+	}
+
+	return NULL;
+}
+
+void start_netlink_worker(NetlinkSocket *sock)
+{
+	pthread_attr_t attr;
+
+	if (sock->worker_started || sock->peer < 0)
+		return;
+	if (pipe2(sock->wake_pipe, O_CLOEXEC | O_NONBLOCK) < 0) {
+		sock->wake_pipe[0] = -1;
+		sock->wake_pipe[1] = -1;
+		return;
+	}
+
+	pthread_attr_init(&attr);
+	pthread_attr_setstacksize(&attr, 256 * 1024);
+	sock->worker_stop = false;
+	if (pthread_create(&sock->worker, &attr, netlink_worker_thread, sock) != 0) {
+		pthread_attr_destroy(&attr);
+		(void) close(sock->wake_pipe[0]);
+		(void) close(sock->wake_pipe[1]);
+		sock->wake_pipe[0] = -1;
+		sock->wake_pipe[1] = -1;
+		return;
+	}
+	pthread_attr_destroy(&attr);
+	sock->worker_started = true;
+}
+
+void stop_netlink_worker(NetlinkSocket *sock)
+{
+	if (!sock->worker_started)
+		return;
+
+	sock->worker_stop = true;
+	if (sock->wake_pipe[1] >= 0) {
+		char byte = 'x';
+		ssize_t ignored = write(sock->wake_pipe[1], &byte, 1);
+		(void) ignored;
+	}
+	pthread_join(sock->worker, NULL);
+	sock->worker_started = false;
+
+	if (sock->wake_pipe[0] >= 0)
+		(void) close(sock->wake_pipe[0]);
+	if (sock->wake_pipe[1] >= 0)
+		(void) close(sock->wake_pipe[1]);
+	sock->wake_pipe[0] = -1;
+	sock->wake_pipe[1] = -1;
+	sock->worker_stop = false;
+}
+
 static bool prepare_fake_netlink_recv(Tracee *tracee, NetlinkSocket *sock)
 {
+	bool linked;
+
+	netlink_lock();
 	read_fake_netlink_requests(sock);
 
 	/* The source of what the kernel delivers there is the peer.  */
 	tracee->recv_fake_netlink = true;
 
-	return deliver_fake_netlink_reply(sock);
+	linked = deliver_fake_netlink_reply(sock);
+	netlink_unlock();
+
+	return linked;
 }
 
 /**
@@ -2524,12 +2675,15 @@ static bool emulate_fake_netlink_recvfrom(Tracee *tracee, NetlinkSocket *sock,
 	size_t datagram;
 	size_t copied = 0;
 
+	netlink_lock();
 	/* Rtnetlink never delivers a zero-length datagram, and
 	 * reporting one makes every caller that reads until
 	 * NLMSG_DONE spin forever.  */
 	datagram = pending_fake_netlink_datagram(sock, &reply);
-	if (datagram == 0)
+	if (datagram == 0) {
+		netlink_unlock();
 		return false;
+	}
 
 	if (buf != 0) {
 		copied = len < datagram ? len : datagram;
@@ -2552,6 +2706,7 @@ static bool emulate_fake_netlink_recvfrom(Tracee *tracee, NetlinkSocket *sock,
 		(void) write_fake_netlink_sockname(tracee, addr_ptr,
 						   size_ptr, 0);
 	errno = 0;
+	netlink_unlock();
 
 	return true;
 }
@@ -2571,12 +2726,15 @@ static bool emulate_fake_netlink_recvmsg(Tracee *tracee, NetlinkSocket *sock,
 	size_t datagram;
 	size_t scattered = 0;
 
+	netlink_lock();
 	/* See emulate_fake_netlink_recvfrom(): an empty receive
 	 * queue is reported by the substitute socket itself, never
 	 * as a zero-length netlink message.  */
 	datagram = pending_fake_netlink_datagram(sock, &reply);
-	if (datagram == 0)
+	if (datagram == 0) {
+		netlink_unlock();
 		return false;
+	}
 
 	if (msghdr_addr != 0) {
 		msg_name  = peek_word(tracee, msghdr_addr);
@@ -2630,6 +2788,7 @@ static bool emulate_fake_netlink_recvmsg(Tracee *tracee, NetlinkSocket *sock,
 		errno = 0;
 	}
 
+	netlink_unlock();
 	return true;
 }
 

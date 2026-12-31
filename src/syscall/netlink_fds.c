@@ -379,6 +379,7 @@ NetlinkSocket *get_netlink_socket(Tracee *tracee, int fd)
  */
 static int close_peer(NetlinkSocket *socket)
 {
+	stop_netlink_worker(socket);
 	if (socket->peer >= 0)
 		(void) close(socket->peer);
 	socket->peer = -1;
@@ -600,6 +601,8 @@ NetlinkSocket *add_netlink_socket(Tracee *tracee, int fd, bool fake)
 
 	socket->fake = fake;
 	socket->peer = -1;
+	socket->wake_pipe[0] = -1;
+	socket->wake_pipe[1] = -1;
 	talloc_set_destructor(socket, close_peer);
 
 	if (fd_inode(tracee->pid, fd, &socket->inode) < 0)
@@ -611,6 +614,10 @@ NetlinkSocket *add_netlink_socket(Tracee *tracee, int fd, bool fake)
 		socket->port_id = (read_proc_status_ids(tracee->pid, &tgid, &ppid, &tracer) == 0)
 				? (uint32_t) tgid
 				: (uint32_t) tracee->pid;
+		/* Preallocate the reply buffer here, on the main thread:
+		 * answer_fake_netlink_request() also runs in the worker
+		 * thread, which must not call talloc.  */
+		socket->reply = talloc_size(socket, MAX_FAKE_NETLINK_REPLY);
 	}
 
 	if (add_entry(table, fd, socket) < 0) {
