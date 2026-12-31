@@ -20,7 +20,8 @@ set -eu
 SCRIPT_DIR=$(cd "$(dirname "$0")" && pwd)
 SRC=$(cd "$SCRIPT_DIR/.." && pwd)
 OUT="$SRC/build-android"
-DEPS="$SRC/.build-cache"
+DEPS=""
+DEPS_SET=0
 TALLOC_LIB=${TALLOC_LIB:-}
 TALLOC_INCLUDE_DIR=${TALLOC_INCLUDE_DIR:-}
 TALLOC_VERSION=2.4.4
@@ -38,7 +39,7 @@ while [ $# -gt 0 ]; do
 	--out) OUT=$2; shift 2 ;;
 	--talloc-lib) TALLOC_LIB=$2; shift 2 ;;
 	--talloc-include) TALLOC_INCLUDE_DIR=$2; shift 2 ;;
-	--deps) DEPS=$2; shift 2 ;;
+	--deps) DEPS=$2; DEPS_SET=1; shift 2 ;;
 	-h|--help) usage ;;
 	*) echo "unknown option: $1" >&2; usage ;;
 	esac
@@ -48,6 +49,9 @@ case "$OUT" in
 	/*) ;;
 	*) OUT=$(pwd)/$OUT ;;
 esac
+if [ "$DEPS_SET" = 0 ]; then
+	DEPS="$SRC/.build-cache"
+fi
 mkdir -p "$OUT" "$DEPS"
 SRCDIR="$SRC/src"
 
