@@ -29,14 +29,60 @@
 #include <string.h>    /* string(3), */
 #include <assert.h>    /* assert(3), */
 #include <stdio.h>     /* sscanf(3), */
+#include <stdlib.h>    /* malloc(3), */
 
 #include "path/canon.h"
+#include "path/uthash.h"
 #include "path/path.h"
 #include "path/binding.h"
 #include "path/glue.h"
 #include "path/proc.h"
 #include "path/f2fs-bug.h"
 #include "extension/extension.h"
+
+/**********************************************************************
+ *                   Assured lstat cache (--assured-path)             *
+ **********************************************************************/
+
+struct assured_path_entry {
+	char           path[PATH_MAX];
+	struct stat    statl;
+	int            lstat_status;
+	UT_hash_handle hh;
+};
+
+static struct assured_path_entry *assured_path_cache = NULL;
+
+void assured_path_cache_add(const char *resolved_path, const struct stat *st, int lstat_status)
+{
+	struct assured_path_entry *e;
+
+	e = malloc(sizeof(*e));
+	if (e == NULL)
+		return;
+
+	strncpy(e->path, resolved_path, PATH_MAX - 1);
+	e->path[PATH_MAX - 1] = '\0';
+	e->statl        = *st;
+	e->lstat_status = lstat_status;
+
+	HASH_ADD_STR(assured_path_cache, path, e);
+}
+
+static bool assured_path_cache_lookup(const char *host_path, struct stat *st, int *lstat_status)
+{
+	struct assured_path_entry *e;
+
+	HASH_FIND_STR(assured_path_cache, host_path, e);
+	if (e == NULL)
+		return false;
+
+	*st           = e->statl;
+	*lstat_status = e->lstat_status;
+	if (e->lstat_status < 0)
+		errno = -e->lstat_status;
+	return true;
+}
 
 /**
  * Put an end-of-string ('\0') right before the last component of @path.
@@ -150,7 +196,8 @@ static inline int substitute_binding_stat(Tracee *tracee, Finality finality, boo
 	if (should_skip_file_access_due_to_f2fs_bug(tracee, host_path)) {
 		status = -ENOENT;
 	} else {
-		status = lstat(host_path, &statl);
+		if (!assured_path_cache_lookup(host_path, &statl, &status))
+			status = lstat(host_path, &statl);
 		if (status == 0)
 			access.lstat = &statl;
 

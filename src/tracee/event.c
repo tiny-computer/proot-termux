@@ -40,6 +40,7 @@
 #include "tracee/seccomp.h"
 #include "tracee/mem.h"
 #include "cli/note.h"
+#include "cli/tiny_storage.h"
 #include "path/path.h"
 #include "path/binding.h"
 #include "syscall/syscall.h"
@@ -608,12 +609,18 @@ int event_loop()
 	if (status < 0)
 		note(NULL, WARNING, SYSTEM, "sigprocmask()");
 
+	if (tiny_storage_is_enabled())
+		tiny_storage_start_listener();
+
 	while (1) {
 		bool has_to_check_again;
 		int tracee_status;
 		Tracee *tracee;
 		int saved_errno;
 		pid_t pid;
+
+		if (tiny_storage_is_enabled())
+			tiny_storage_process_pending();
 
 		/* This is the only safe place to free tracees.  */
 		free_terminated_tracees();

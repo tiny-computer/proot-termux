@@ -24,12 +24,18 @@
 #include <assert.h>    /* assert(3), */
 #include <stdio.h>     /* printf(3), fflush(3), */
 #include <unistd.h>    /* write(2), */
+#include <errno.h>     /* errno, */
+#include <stdlib.h>    /* realpath(3), */
+#include <sys/stat.h>  /* lstat(2), */
 
 #include "cli/cli.h"
 #include "cli/note.h"
+#include "cli/tiny_storage.h"
 #include "extension/extension.h"
 #include "extension/sysvipc/sysvipc.h"
 #include "path/binding.h"
+#include "path/canon.h"
+#include "execve/binfmt.h"
 #include "attribute.h"
 
 /* These should be included last.  */
@@ -335,6 +341,71 @@ static int handle_option_p(Tracee *tracee, const Cli *cli UNUSED, const char *va
 {
         (void) initialize_extension(tracee, port_switch_callback, NULL);
         return 0;
+}
+
+static int handle_option_binfmt(int pos, const char *value)
+{
+	strcpy(default_binfmt_entries[pos].interpreter, value);
+	binfmt_max_magic_length = default_binfmt_entries[pos].length > (size_t) binfmt_max_magic_length
+		? (int) default_binfmt_entries[pos].length : binfmt_max_magic_length;
+	return 0;
+}
+
+static int handle_option_binfmt_x86(Tracee *tracee UNUSED, const Cli *cli UNUSED, const char *value)
+{
+	return handle_option_binfmt(2, value);
+}
+
+static int handle_option_binfmt_x64(Tracee *tracee UNUSED, const Cli *cli UNUSED, const char *value)
+{
+	return handle_option_binfmt(1, value);
+}
+
+static int handle_option_binfmt_wine(Tracee *tracee UNUSED, const Cli *cli UNUSED, const char *value)
+{
+	return handle_option_binfmt(0, value);
+}
+
+/**
+ * Handle --assured-path: resolve the given host path via realpath(3),
+ * lstat(2) it, and cache the result globally for reuse during path
+ * canonicalisation.
+ */
+static int handle_option_assured_path(Tracee *tracee, const Cli *cli UNUSED, const char *value)
+{
+	char resolved[PATH_MAX];
+	struct stat statl;
+	int status;
+
+	if (realpath(value, resolved) == NULL) {
+		note(tracee, WARNING, USER,
+			"--assured-path '%s': realpath: %s", value, strerror(errno));
+		return 0;
+	}
+
+	status = lstat(resolved, &statl);
+	if (status < 0) {
+		note(tracee, WARNING, USER,
+			"--assured-path '%s': lstat: %s", value, strerror(errno));
+		memset(&statl, 0, sizeof(statl));
+		status = -errno;
+	}
+
+	assured_path_cache_add(resolved, &statl, status);
+	return 0;
+}
+
+/**
+ * Handle --tiny-storage: enable the TinyStorage socket listener.  The
+ * listener itself is started by the event loop once its wakeup signal
+ * handler is installed, and all binding updates are applied from the
+ * main thread (see tiny_storage.c).
+ */
+static int handle_option_external_storage(Tracee *tracee, const Cli *cli UNUSED,
+					const char *value UNUSED)
+{
+	tiny_storage_enable(tracee);
+	return 0;
 }
 
 /**

@@ -17,7 +17,7 @@
 #include "path/path.h"
 
 /* Change the HIDDEN_PREFIX to change which files are hidden */
-#define HIDDEN_PREFIX ".proot"
+#define HIDDEN_PREFIX ".proot."
 
 /*
  * Blind copies the given num of bytes from src to dst

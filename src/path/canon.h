@@ -25,6 +25,7 @@
 
 #include <stdbool.h>
 #include <limits.h>
+#include <sys/stat.h>
 
 #include "tracee/tracee.h"
 
@@ -32,5 +33,7 @@ extern int canonicalize(Tracee *tracee, const char *user_path, bool deref_final,
 			char guest_path[PATH_MAX], unsigned int nb_recursion);
 extern int canonicalize_in_root(Tracee *tracee, const char root[PATH_MAX], const char *user_path,
 				bool deref_final, char guest_path[PATH_MAX]);
+extern void assured_path_cache_add(const char *resolved_path, const struct stat *st,
+				int lstat_status);
 
 #endif /* CANON_H */

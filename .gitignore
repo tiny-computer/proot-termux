@@ -8,3 +8,6 @@
 /src/proot
 
 *~
+
+/build-android/
+/.build-cache/

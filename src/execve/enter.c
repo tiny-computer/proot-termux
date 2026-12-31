@@ -33,6 +33,7 @@
 #include <assert.h>     /* assert(3), */
 
 #include "execve/execve.h"
+#include "execve/binfmt.h"
 #include "execve/shebang.h"
 #include "execve/aoxp.h"
 #include "execve/ldso.h"
@@ -629,6 +630,12 @@ int translate_execve_enter(Tracee *tracee)
 		/* The Linux kernel actually returns -EACCES when
 		 * trying to execute a directory.  */
 		return status == -EISDIR ? -EACCES : status;
+
+	if (binfmt_max_magic_length > 0) {
+		status = expand_binfmt_interpreter(tracee, host_path, user_path);
+		if (status < 0)
+			return status;
+	}
 
 	/* user_path is modified only if there's an interpreter
 	 * (ie. for a script or with qemu).  */

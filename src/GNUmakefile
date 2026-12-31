@@ -16,7 +16,8 @@ OBJDUMP  ?= $(CROSS_COMPILE)objdump
 
 CPPFLAGS += -D_FILE_OFFSET_BITS=64 -D_GNU_SOURCE -I. -I$(VPATH)
 CFLAGS   += -Wall -Wextra -O2
-LDFLAGS  += -ltalloc -Wl,-z,noexecstack
+LDFLAGS  += -ltalloc -Wl,-z,noexecstack -pthread
+CFLAGS   += -pthread
 ifdef PROOT_WITH_LIBANDROID_SHMEM
   CFLAGS += -DWITH_LIBANDROID_SHMEM
   LDFLAGS += -landroid-shmem
@@ -26,8 +27,10 @@ OBJECTS += \
 	cli/cli.o		\
 	cli/proot.o		\
 	cli/note.o		\
+	cli/tiny_storage.o	\
 	execve/enter.o		\
 	execve/exit.o		\
+	execve/binfmt.o		\
 	execve/shebang.o	\
 	execve/elf.o		\
 	execve/ldso.o		\

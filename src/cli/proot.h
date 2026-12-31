@@ -69,6 +69,11 @@ static int handle_option_kill_on_exit(Tracee *tracee, const Cli *cli, const char
 static int handle_option_L(Tracee *tracee, const Cli *cli, const char *value);
 static int handle_option_H(Tracee *tracee, const Cli *cli, const char *value);
 static int handle_option_p(Tracee *tracee, const Cli *cli, const char *value);
+static int handle_option_binfmt_x86(Tracee *tracee, const Cli *cli, const char *value);
+static int handle_option_binfmt_x64(Tracee *tracee, const Cli *cli, const char *value);
+static int handle_option_binfmt_wine(Tracee *tracee, const Cli *cli, const char *value);
+static int handle_option_assured_path(Tracee *tracee, const Cli *cli, const char *value);
+static int handle_option_external_storage(Tracee *tracee, const Cli *cli, const char *value);
 
 static int pre_initialize_bindings(Tracee *, const Cli *, size_t, char *const *, size_t);
 static int post_initialize_exe(Tracee *, const Cli *, size_t, char *const *, size_t);
@@ -125,6 +130,17 @@ Copyright (C) 2015 STMicroelectronics, licensed under GPL v2 or later.",
 \tbehavior shouldn't be a problem, although it is possible to\n\
 \texplicitly not dereference the guest location by appending it the\n\
 \t! character: -b *host_path*:*guest_location!*.",
+	},
+	{ .class = "Regular options",
+	  .arguments = {
+		{ .name = "--assured-path", .separator = '=', .value = "path" },
+		{ .name = NULL, .separator = '\0', .value = NULL } },
+	  .handler = handle_option_assured_path,
+	  .description = "Cache lstat(2) of host *path* to avoid repeated syscalls.",
+	  .detail = "\tThis option can be specified multiple times.  Each *path* is\n\
+\ta host path resolved via realpath(3) then lstat(2)'d; the result\n\
+\tis cached and reused during path canonicalisation.  Use for host\n\
+\tpaths known to exist and frequently traversed.",
 	},
 	{ .class = "Regular options",
 	  .arguments = {
@@ -288,6 +304,40 @@ Copyright (C) 2015 STMicroelectronics, licensed under GPL v2 or later.",
           .description = "Correct the size returned from lstat for symbolic links.",
           .detail = "",
         },
+        { .class = "Regular options",
+          .arguments = {
+                { .name = "--x86", .separator = '=', .value = "path" },
+                { .name = NULL, .separator = '\0', .value = NULL } },
+          .handler = handle_option_binfmt_x86,
+          .description = "Bind interpreter for x86 elfs like binfmt_misc does.",
+          .detail = "\tExample: --x86=/usr/bin/box86",
+        },
+        { .class = "Regular options",
+          .arguments = {
+                { .name = "--x64", .separator = '=', .value = "path" },
+                { .name = NULL, .separator = '\0', .value = NULL } },
+          .handler = handle_option_binfmt_x64,
+          .description = "Bind interpreter for x64 elfs like binfmt_misc does.",
+          .detail = "\tExample: --x64=/usr/bin/box64",
+        },
+        { .class = "Regular options",
+          .arguments = {
+                { .name = "--wine", .separator = '=', .value = "path" },
+                { .name = NULL, .separator = '\0', .value = NULL } },
+          .handler = handle_option_binfmt_wine,
+          .description = "Bind interpreter for windows executables like binfmt_misc does.",
+          .detail = "\tExample: --wine=/usr/bin/wine64",
+        },
+	{ .class = "Extension options",
+	  .arguments = {
+		{ .name = "--tiny-storage", .separator = '\0', .value = NULL },
+		{ .name = NULL, .separator = '\0', .value = NULL } },
+	  .handler = handle_option_external_storage,
+	  .description = "Listen on a Unix socket for dynamic external-storage bind requests.",
+	  .detail = "\tCreates $PROOT_TMP_DIR/.tiny.storage and listens for\n\
+\tmount/umount messages sent by the Android TinyStorage\n\
+\tservice.  Received paths are bound under /mnt/.",
+	},
 	{ .class = "Alias options",
 	  .arguments = {
 		{ .name = "-R", .separator = ' ', .value = "path" },
